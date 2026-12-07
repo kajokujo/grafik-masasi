@@ -582,19 +582,19 @@ function mkOverlay() {
   ctx.font = "10px IBM Plex Mono, monospace"; ctx.textBaseline = "middle";
   const last = bars[bars.length - 1]?.close;
   if (MK.opt.heat && MK.zones.length && last) {
-    const Z = MK.zones.filter(z => z.side === "L" ? z.p < last : z.p > last), max = Math.max(...Z.map(z => z.usd));
-    for (const z of Z) {
-      const y1 = yOf(z.p + MK.bw / 2), y2 = yOf(z.p - MK.bw / 2); if (y1 == null || y2 == null) continue;
-      if (Math.max(y1, y2) < 0 || Math.min(y1, y2) > H) continue;
-      const a = 0.05 + 0.4 * Math.pow(z.usd / max, 0.7);
-      ctx.fillStyle = (z.side === "L" ? "rgba(224,49,49," : "rgba(18,160,110,") + a.toFixed(3) + ")";
-      ctx.fillRect(0, Math.min(y1, y2), W, Math.max(1.5, Math.abs(y2 - y1)));
-    }
+    // sade görünüm: her yönde yalnız en yoğun 5 bölge (en büyüğün en az %30'u), fiyata %20'den yakın olanlar
+    const pick = side => { const z = MK.zones.filter(z => z.side === side && (side === "L" ? z.p < last : z.p > last) && Math.abs(z.p / last - 1) < 0.2).sort((a, b) => b.usd - a.usd); return z.filter(x => x.usd >= z[0]?.usd * 0.3).slice(0, 5); };
     for (const side of ["L", "S"]) {
-      const top = Z.filter(z => { const y = yOf(z.p); return z.side === side && y != null && y > 8 && y < H - 8; }).sort((a, b) => b.usd - a.usd);
-      spaced(top, z => yOf(z.p)).forEach(([z, y]) => {
+      const Z = pick(side); if (!Z.length) continue; const max = Z[0].usd;
+      for (const z of Z) {
+        const y1 = yOf(z.p + MK.bw / 2), y2 = yOf(z.p - MK.bw / 2); if (y1 == null || y2 == null) continue;
+        const a = 0.12 + 0.28 * (z.usd / max), h = Math.max(3, Math.abs(y2 - y1)), yc = (y1 + y2) / 2;
+        ctx.fillStyle = (side === "L" ? "rgba(224,49,49," : "rgba(18,160,110,") + a.toFixed(3) + ")";
+        ctx.fillRect(0, yc - h / 2, W, h);
+      }
+      spaced(Z.filter(z => { const y = yOf(z.p); return y != null && y > 8 && y < H - 8; }), z => yOf(z.p), 2).forEach(([z, y]) => {
         ctx.fillStyle = side === "L" ? "#c92a2a" : "#0b7a52"; ctx.textAlign = "left";
-        ctx.fillText(`tahmini ${side === "L" ? "long" : "short"} tasfiye ~${money(z.usd)} · ${fmt(z.p)}`, 8, y);
+        ctx.fillText(`tahmini ${side === "L" ? "long" : "short"} tasfiye ~${money(z.usd)} · ${fmt(z.p)}`, 8, y - 7);
       });
     }
   }
@@ -605,9 +605,9 @@ function mkOverlay() {
     put(B.bids, "b"); put(B.asks, "a");
     const R = [...rows.values()], max = Math.max(1, ...R.map(r => r.usd)), BW = Math.min(150, W * 0.18);
     for (const r of R) { const w = Math.max(1, r.usd / max * BW); ctx.fillStyle = r.side === "b" ? "rgba(43,138,62,.45)" : "rgba(224,49,49,.45)"; ctx.fillRect(W - w, r.y - RH / 2, w, RH - 0.5); }
-    for (const side of ["b", "a"]) spaced(R.filter(r => r.side === side).sort((a, b) => b.usd - a.usd), r => r.y).forEach(([r]) => {
-      const w = Math.max(1, r.usd / max * BW); ctx.fillStyle = side === "b" ? "#2b8a3e" : "#c92a2a"; ctx.textAlign = "right";
-      ctx.fillText((side === "b" ? "alış duvarı " : "satış duvarı ") + money(r.usd), W - w - 4, r.y);
+    spaced(R.slice().sort((a, b) => b.usd - a.usd), r => r.y, 2).forEach(([r]) => {   // en büyük 2 duvar, yazılar çakışmasın
+      const w = Math.max(1, r.usd / max * BW); ctx.fillStyle = r.side === "b" ? "#2b8a3e" : "#c92a2a"; ctx.textAlign = "right";
+      ctx.fillText((r.side === "b" ? "alış duvarı " : "satış duvarı ") + money(r.usd), W - w - 4, r.y);
     });
   }
   ctx.restore();
