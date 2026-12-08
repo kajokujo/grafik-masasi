@@ -60,6 +60,19 @@ input,select{font:inherit;color:var(--fg);background:var(--panel2);border:1px so
 #pricePane{min-height:200px}
 #rsiPane,#macdPane{height:130px}
 #lsPane{height:130px} #oiPane{height:120px}
+/* alt paneller: üst kenardan sürükleyerek boy, sağ üstte küçült / kapat */
+.resz{position:absolute;left:0;right:0;top:-4px;height:8px;cursor:ns-resize;z-index:7;touch-action:none}
+.resz::after{content:"";position:absolute;left:50%;top:2px;width:36px;height:4px;margin-left:-18px;border-radius:2px;background:var(--line);opacity:0;transition:opacity .15s}
+.pane:hover > .resz::after,.resz.drag::after{opacity:1}
+.pctl{position:absolute;top:2px;right:86px;z-index:6;display:flex;gap:2px}
+.pctl button{width:22px;height:20px;padding:0;border:1px solid var(--line);border-radius:4px;background:var(--panel);color:var(--muted);font-size:13px;line-height:1;cursor:pointer}
+.pctl button:hover{color:var(--fg);background:var(--sel)}
+.pane.min{height:24px!important}
+#mkChips{position:absolute;top:6px;right:90px;z-index:5;display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;max-width:calc(100% - 420px)}
+#mkChips button{font:500 11px var(--body);padding:3px 8px;border-radius:12px;border:1px solid var(--line);background:var(--panel);color:var(--muted);cursor:pointer;white-space:nowrap}
+#mkChips button.on{background:var(--accent);border-color:var(--accent);color:#1a1a1a}
+@media (max-width:860px){#mkChips{top:auto;bottom:34px;right:84px;max-width:calc(100% - 100px)}}
+.pane.min > .chartbox,.pane.min > .resz{display:none}
 .plabel span{margin-right:4px}
 .chartbox{position:absolute;inset:0}
 #overlay{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;z-index:3}
@@ -199,6 +212,7 @@ body.multi #tools{visibility:hidden}
       <div class="chartbox" id="priceChart"></div>
       <canvas id="overlay"></canvas>
       <div class="legend" id="legend"></div>
+      <div id="mkChips" hidden></div>
     </div>
     <div class="pane" id="rsiPane" hidden><div class="chartbox" id="rsiChart"></div><div class="plabel" id="rsiLabel">RSI 14</div></div>
     <div class="pane" id="macdPane" hidden><div class="chartbox" id="macdChart"></div><div class="plabel" id="macdLabel">MACD 12 26 9</div></div>
@@ -656,12 +670,48 @@ function liqMarks() {
   return out;
 }
 
+/* alt panellerin boyu, küçültme ve kapatma (ayarlar bu bilgisayarda hatırlanır) */
+const PANE_H = LS.get("paneH", {}), PANE_MIN = LS.get("paneMin", {});
+const PANES = [["lsPane", "ls", lsChart, "Long / short paneli"], ["oiPane", "oi", oiChart, "Açık pozisyon + fonlama paneli"]];
+function paneResync(c) { const r = chart.timeScale().getVisibleLogicalRange(); if (r) requestAnimationFrame(() => c.timeScale().setVisibleLogicalRange(r)); }
+PANES.forEach(([id, key, c, name]) => {
+  const el = $(id);
+  if (PANE_H[id]) el.style.height = PANE_H[id] + "px";
+  el.classList.toggle("min", !!PANE_MIN[id]);
+  const h = document.createElement("div"); h.className = "resz"; h.title = "Sürükle: paneli büyüt / küçült";
+  h.addEventListener("pointerdown", e => {
+    e.preventDefault(); h.setPointerCapture(e.pointerId); h.classList.add("drag");
+    const y0 = e.clientY, h0 = el.getBoundingClientRect().height, maxH = $("center").getBoundingClientRect().height * 0.6;
+    const mv = ev => { el.style.height = Math.round(Math.max(50, Math.min(maxH, h0 - (ev.clientY - y0)))) + "px"; };
+    const up = () => { h.removeEventListener("pointermove", mv); h.classList.remove("drag"); PANE_H[id] = parseInt(el.style.height); LS.set("paneH", PANE_H); };
+    h.addEventListener("pointermove", mv); h.addEventListener("pointerup", up, { once: true }); h.addEventListener("pointercancel", up, { once: true });
+  });
+  const ctl = document.createElement("div"); ctl.className = "pctl";
+  const mn = document.createElement("button"); const setMin = () => { mn.textContent = el.classList.contains("min") ? "▴" : "▾"; mn.title = el.classList.contains("min") ? "Paneli aç" : "Paneli küçült (sadece başlık kalsın)"; };
+  mn.onclick = () => { el.classList.toggle("min"); PANE_MIN[id] = el.classList.contains("min"); LS.set("paneMin", PANE_MIN); setMin(); if (!PANE_MIN[id]) paneResync(c); };
+  const cl = document.createElement("button"); cl.textContent = "×"; cl.title = "Paneli kapat (grafiğin sağ üstündeki düğmeden geri açılır)";
+  cl.onclick = () => { MK.opt[key] = false; LS.set("mkt", MK.opt); mkStart(); render(true); };
+  setMin(); ctl.append(mn, cl); el.append(h, ctl);
+});
+
+/* grafiğin sağ üstünde tek tıkla aç / kapat düğmeleri */
+const CHIPS = [["ls", "Long/Short", "Alt panel: hesapların ve büyük oyuncuların yüzde kaçı long"], ["oi", "Açık poz. + Fonlama", "Alt panel: açık pozisyon ve fonlama"], ["liq", "Tasfiyeler", "Grafikte patlayan long (L) ve short (S) işaretleri"], ["book", "Duvarlar", "Sağ kenarda emir defterindeki alış/satış duvarları"], ["heat", "Tahmini bantlar", "Tahmini tasfiye bölgeleri"]];
+function renderChips() {
+  const box = $("mkChips"); box.hidden = isDom(S.symbol) || MULTI.on; box.textContent = "";
+  for (const [k, t, tip] of CHIPS) {
+    const b = document.createElement("button"); const on = MK.on && MK.opt[k];
+    b.textContent = t; b.title = tip + (on ? " (kapatmak için tıkla)" : " (açmak için tıkla)"); b.className = on ? "on" : "";
+    b.onclick = () => { if (!MK.on) { MK.on = true; for (const [x] of CHIPS) MK.opt[x] = false; } MK.opt[k] = !on; LS.set("mktOn", MK.on); LS.set("mkt", MK.opt); mkStart(); render(true); };
+    box.appendChild(b);
+  }
+}
+
 /* başlat / durdur (sembol, zaman dilimi, ayar değişince) */
 function mkStart() {
   MK.req++; MK.timers.forEach(clearInterval); MK.timers = [];
   MK.ls = []; MK.top = []; MK.oi = []; MK.fund = []; MK.now = {}; MK.book = null; MK.zones = []; MK.err = ""; MK.painted = -1;
   MK.per = mkPeriodFor(S.tf); MK.perMs = TF_SEC[MK.per] * 1000;
-  $("mktBtn").classList.toggle("on", MK.on);
+  $("mktBtn").classList.toggle("on", MK.on); renderChips();
   if (MK.on && MK.opt.liq) liqConnect(); else liqStop();
   mkPaint(true); mkBox();
   if (!mkActive()) return;
