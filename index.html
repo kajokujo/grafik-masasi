@@ -451,6 +451,8 @@ function mkPaint(full) {
     if (showLS) { lsAll.setData(mkAlign(MK.ls, tol)); lsTop.setData(mkAlign(MK.top, tol)); }
     if (showOI) { oiS.setData(mkAlign(MK.oi, tol)); fundS.setData(mkAlign(fp, ftol).map(p => p.value == null ? p : { ...p, color: p.value >= 0 ? "#f08c00b0" : "#9775fab0" })); }
     MK.painted = bars.length;
+    const r = chart.timeScale().getVisibleLogicalRange();   // veri yenilendi: alt paneller ana grafiğe uysun (tersi değil)
+    if (r) { if (showLS) lsChart.timeScale().setVisibleLogicalRange(r); if (showOI) oiChart.timeScale().setVisibleLogicalRange(r); }
   }
   const r = chart.timeScale().getVisibleLogicalRange();
   if (r && showLS && !wasLS) lsChart.timeScale().setVisibleLogicalRange(r);
@@ -741,11 +743,16 @@ function mkMenu(e) {
 
 /* alt panelleri ana grafikle aynı kaydır */
 let syncing = false;
+let hoverChart = null;   // alt panel yalnız fare/parmak üstündeyken ana grafiği kaydırır (veri yenilenince ana grafiği geri çekmesin)
 function syncFrom(src, others) {
-  src.timeScale().subscribeVisibleLogicalRangeChange(r => { if (syncing || !r) return; syncing = true; others.forEach(o => o.timeScale().setVisibleLogicalRange(r)); syncing = false; });
+  src.timeScale().subscribeVisibleLogicalRangeChange(r => { if (syncing || !r || (src !== chart && hoverChart !== src)) return; syncing = true; others.forEach(o => o.timeScale().setVisibleLogicalRange(r)); syncing = false; });
 }
 const ALLC = [chart, rsiChart, macdChart, lsChart, oiChart];
 ALLC.forEach(c => syncFrom(c, ALLC.filter(o => o !== c)));
+[["rsiPane", rsiChart], ["macdPane", macdChart], ["lsPane", lsChart], ["oiPane", oiChart]].forEach(([id, c]) => {
+  $(id).addEventListener("pointerenter", () => { hoverChart = c; });
+  $(id).addEventListener("pointerleave", () => { if (hoverChart === c) hoverChart = null; });
+});
 
 function applyTheme() {
   document.documentElement.dataset.theme = S.theme; C = themeColors();
@@ -1591,6 +1598,11 @@ pane.addEventListener("contextmenu", ev => {   // sağ tık: çizim aracını b�
   if (draft && tool === "path" && draft.pts.length >= 2) finish(draft);
   draft = null; setTool("cursor");
 }, true);
+/* fiyat sütununa (sağdaki eksen) çift tıklayınca en güncel muma git, fiyat ölçeği de otomatiğe döner */
+pane.addEventListener("dblclick", ev => {
+  const x = ev.clientX - pane.getBoundingClientRect().left;
+  if (x > plotW()) { chart.timeScale().scrollToRealTime(); chart.priceScale("right").applyOptions({ autoScale: true }); }
+});
 pane.addEventListener("dblclick", ev => { if (tool === "path" && draft) { ev.stopPropagation(); draft.pts.pop(); if (draft.pts.length >= 2) finish(draft); } else if (tool === "cursor" && selected && ["text", "callout"].includes(selected.type)) askText(selected); }, true);
 
 document.addEventListener("keydown", e => {
