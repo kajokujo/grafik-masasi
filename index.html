@@ -805,7 +805,7 @@ const parseK = k => ({ ms: k[0], time: tzShift(k[0]), open: +k[1], high: +k[2], 
 async function loadSymbol() {
   const my = ++reqId;
   if (ws) { ws.onclose = null; ws.close(); ws = null; } if (secWs) { secWs.onclose = null; secWs.close(); secWs = null; } clearTimeout(wsTimer);
-  bars = []; noMoreOlder = false; loadingOlder = false; hiLoAxis(null);
+  bars = []; noMoreOlder = false; loadingOlder = false; hiLoAxis(null); lastKline = Date.now();
   renderSyms(); renderWatchCur();
   document.title = label(S.symbol) + " · Grafik Masası";
   setStatus("", "yükleniyor…");
@@ -870,7 +870,7 @@ function connect() {
     const myS = reqId, sym = S.symbol; let tr = 0;
     const openS = () => {
       secWs = new WebSocket(SRC.spot.ws + sym.toLowerCase() + "@kline_1s");
-      secWs.onmessage = ev => { const d = JSON.parse(ev.data).data; if (d && d.e === "kline" && myS === reqId) onSecKline(d.k); };
+      secWs.onmessage = ev => { const d = JSON.parse(ev.data).data; if (d && d.e === "kline" && myS === reqId) { lastKline = Date.now(); onSecKline(d.k); } };
       secWs.onclose = () => { if (myS === reqId) setTimeout(openS, Math.min(30000, 1000 * 2 ** tr++)); };
     };
     openS();
@@ -881,14 +881,38 @@ function connect() {
     ws.onopen = () => { tries = 0; if (!isDom(S.symbol)) setStatus("live", "canlı · Binance " + SRC[S.market].label); };
     ws.onmessage = ev => {
       const m = JSON.parse(ev.data); const d = m.data; if (!d) return;
-      if (d.e === "kline") onKline(d.k);
+      if (d.e === "kline") { lastKline = Date.now(); onKline(d.k); }
       else if (d.e === "24hrMiniTicker") onMini(d);
     };
     ws.onclose = () => { if (my !== reqId) return; setStatus("err", "bağlantı koptu, yeniden deneniyor…"); wsTimer = setTimeout(open, Math.min(30000, 1000 * 2 ** tries++)); };
   };
   open();
 }
-let renderQueued = false, secWs = null;
+let renderQueued = false, secWs = null, lastKline = Date.now(), resyncing = false, hiddenAt = 0;
+
+/* bekçi: canlı akış sessizce donarsa (sekme arka planda, bilgisayar uyudu, internet koptu, telefonda uygulamadan çıkıldı)
+   kaçan mumları REST'ten çekip ekler ve bağlantıyı yeniden kurar. Sayfayı yenilemeye gerek kalmaz. */
+async function resync() {
+  if (resyncing || MULTI.on || isDom(S.symbol) || !bars.length) return;
+  resyncing = true; const my = reqId;
+  try {
+    const k = await fetchBars(S.symbol, null, SEC[S.tf] ? 300 : 500);
+    if (my !== reqId || !k.length) return;
+    const r = chart.timeScale().getVisibleLogicalRange(), atEnd = r && r.to >= bars.length - 2, n0 = bars.length;
+    bars = bars.filter(b => b.ms < k[0].ms).concat(k);
+    render(true);
+    const d = bars.length - n0;
+    if (r) chart.timeScale().setVisibleLogicalRange(atEnd ? { from: r.from + d, to: r.to + d } : r);
+    lastKline = Date.now(); connect();
+  } catch (e) { setStatus("err", "bağlantı yok, tekrar deneniyor…"); }
+  finally { resyncing = false; }
+}
+setInterval(() => { if (!document.hidden && !MULTI.on && !isDom(S.symbol) && bars.length && Date.now() - lastKline > 15000) resync(); }, 5000);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  if (hiddenAt && Date.now() - hiddenAt > 3000) { if (MULTI.on) MULTI.load(); else resync(); }
+});
+window.addEventListener("online", () => { if (MULTI.on) MULTI.load(); else resync(); });
 function onSecKline(k) {
   if (k.s !== S.symbol || !SEC[S.tf] || !bars.length) return;
   const r = applySec(bars, k, SEC[S.tf]); if (!r) return; const b = r.bar;
@@ -1729,7 +1753,7 @@ const MULTI = {
     P.o.textContent = b ? `A ${fmt(x.open, pr)} Y ${fmt(x.high, pr)} D ${fmt(x.low, pr)}` : (isDom(sym) ? `CoinGecko · ${DOM.samples.length} ölçüm` : SRC[S.market].label);
   },
   async load() {
-    const my = ++this.req;
+    const my = ++this.req; this.last = Date.now();
     await loadInfo(S.market).catch(() => {});
     await Promise.all(S.watch.map(async sym => {
       const P = this.panes[sym];
@@ -1752,7 +1776,7 @@ const MULTI = {
     const open = () => {
       const sec = SEC[S.tf];
       this.ws = new WebSocket((sec ? SRC.spot.ws : SRC[S.market].ws) + COINS.map(s => s.toLowerCase() + "@kline_" + (sec ? "1s" : S.tf)).join("/"));
-      this.ws.onmessage = ev => {
+      this.ws.onmessage = ev => { this.last = Date.now();
         const d = JSON.parse(ev.data).data; if (!d || d.e !== "kline") return; const k = d.k, P = this.panes[k.s]; if (!P) return;
         if (sec) { const r = applySec(P.bars, k, sec); if (r) { P.se.update(plain(r.bar)); this.head(k.s, null); } return; }
         const b = { ms: k.t, time: tzShift(k.t), open: +k.o, high: +k.h, low: +k.l, close: +k.c, volume: +k.v };
@@ -1764,6 +1788,7 @@ const MULTI = {
     };
     open();
   },
+  last: Date.now(),
   domUpdate() { const P = this.panes["USDT.D"]; if (!P) return; P.bars = domAgg(domTf()); P.se.setData(P.bars.map(({ time, open, high, low, close }) => ({ time, open, high, low, close }))); this.head("USDT.D", null); },
   theme() { for (const sym of S.watch) { const P = this.panes[sym]; P.c.applyOptions(chartOpts(C, true)); P.se.applyOptions(candleStyle()); } },
   toggle(on) {
@@ -1776,6 +1801,7 @@ const MULTI = {
   },
 };
 $("layoutBtn").onclick = () => MULTI.toggle(!MULTI.on);
+setInterval(() => { if (MULTI.on && !document.hidden && Date.now() - MULTI.last > 15000) { MULTI.last = Date.now(); MULTI.load(); } }, 5000);
 $("mktBtn").onclick = mkMenu;
 
 /* ---------- tema, liste düğmesi ---------- */
