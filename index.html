@@ -235,14 +235,14 @@ body.multi #tools{visibility:hidden}
 /* ---------- ayarlar ve kalıcı kayıt (yalnız bu bilgisayarda) ---------- */
 const LS = {
   get(k, d) { try { const v = localStorage.getItem("gm_" + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
-  set(k, v) { try { localStorage.setItem("gm_" + k, JSON.stringify(v)); } catch (e) {} }
+  set(k, v) { try { localStorage.setItem("gm_" + k, JSON.stringify(v)); return true; } catch (e) { return false; } }
 };
 const TFS = [["1s","1sn"],["5s","5sn"],["15s","15sn"],["30s","30sn"],["1m","1dk"],["3m","3dk"],["5m","5dk"],["15m","15dk"],["30m","30dk"],["1h","1sa"],["2h","2sa"],["4h","4sa"],["6h","6sa"],["12h","12sa"],["1d","1G"],["3d","3G"],["1w","1H"],["1M","1A"]];
 const SEC = {"1s":1,"5s":5,"15s":15,"30s":30};   // saniyelik: Binance spot 1 sn mumlarından (vadelide saniyelik mum yok)
 const TF_SEC = {"1s":1,"5s":5,"15s":15,"30s":30,"1m":60,"3m":180,"5m":300,"15m":900,"30m":1800,"1h":3600,"2h":7200,"4h":14400,"6h":21600,"12h":43200,"1d":86400,"3d":259200,"1w":604800,"1M":2592000};
 const DEF_IND = {vol:false, ema1:{on:false,n:20}, ema2:{on:false,n:50}, ema3:{on:false,n:200}, sma:{on:false,n:100}, bb:{on:false,n:20,k:2}, rsi:{on:false,n:14}, macd:{on:false}, moon:{on:false}};
 const S = {
-  market: LS.get("market", "futures"),
+  market: "futures",   // vadeli ulaşılamazsa geçici olarak spota düşer, kalıcı kaydedilmez
   symbol: LS.get("symbol", "BTCUSDT"),   // USDT.D | BTCUSDT | ETHUSDT | SOLUSDT
   tf: LS.get("tf", "1h"),
   ind: JSON.parse(JSON.stringify(DEF_IND)),   // indikatörler kapalı (kullanıcı isteği: sade grafik)
@@ -253,7 +253,17 @@ const S = {
 };
 if (!S.watch.includes(S.symbol)) S.symbol = "BTCUSDT";
 LS.set("candleThemeSet", true);
-const save = () => { LS.set("market", S.market); LS.set("symbol", S.symbol); LS.set("tf", S.tf); LS.set("ind", S.ind); LS.set("theme", S.theme); LS.set("alarms", S.alarms); LS.set("drawings", S.drawings); };
+const save = () => {
+  LS.set("symbol", S.symbol); LS.set("tf", S.tf); LS.set("ind", S.ind); LS.set("theme", S.theme); LS.set("alarms", S.alarms);
+  if (!LS.set("drawings", S.drawings)) {   // depo dolduysa: tasfiye geçmişini ve USDT.D ölçümlerini kısaltıp tekrar dene
+    try { const l = LS.get("liq", []); LS.set("liq", l.slice(-500)); const d = LS.get("dom_samples", []); LS.set("dom_samples", d.slice(-10000)); } catch (e) {}
+    if (!LS.set("drawings", S.drawings) && typeof toast === "function") toast("Çizimler kaydedilemedi: tarayıcı deposu dolu.", 8000);
+  }
+};
+/* çizimler artık piyasadan bağımsız, sembole göre saklanır ("futures:BTCUSDT" / "spot:BTCUSDT" kayıtları birleştirilir) */
+for (const k of Object.keys(S.drawings)) if (k.includes(":")) { const sy = k.split(":").pop(); S.drawings[sy] = (S.drawings[sy] || []).concat(S.drawings[k] || []); delete S.drawings[k]; }
+LS.set("drawings", S.drawings);
+try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}   // tarayıcı depoyu kendiliğinden silmesin
 const COINS = ["BTCUSDT", "ETHUSDT", "SOLUSDT"];
 const isDom = s => s === "USDT.D";
 const label = s => isDom(s) ? "USDT.D" : s.replace(/USDT$/, "");
@@ -805,6 +815,7 @@ const parseK = k => ({ ms: k[0], time: tzShift(k[0]), open: +k[1], high: +k[2], 
 async function loadSymbol() {
   const my = ++reqId;
   if (ws) { ws.onclose = null; ws.close(); ws = null; } if (secWs) { secWs.onclose = null; secWs.close(); secWs = null; } clearTimeout(wsTimer);
+  if (S.market === "spot" && Date.now() - (S.spotAt || 0) > 60000) S.market = "futures";   // geçici spot: vadeliyi yeniden dene
   bars = []; noMoreOlder = false; loadingOlder = false; hiLoAxis(null); lastKline = Date.now();
   renderSyms(); renderWatchCur();
   document.title = label(S.symbol) + " · Grafik Masası";
@@ -836,7 +847,7 @@ async function loadSymbol() {
     connect(); mkStart();
   } catch (e) {
     if (my !== reqId) return;
-    if (S.market === "futures") { toast("Vadeli veriye ulaşılamadı (" + e.message + "). Spot piyasaya geçildi."); S.market = "spot"; save(); return loadSymbol(); }
+    if (S.market === "futures") { toast("Vadeli veriye ulaşılamadı (" + e.message + "). Şimdilik spot gösteriliyor, 1 dk sonra vadeli tekrar denenir.", 6000); S.market = "spot"; S.spotAt = Date.now(); return loadSymbol(); }
     setStatus("err", "veri alınamadı"); toast("Veri alınamadı: " + e.message, 8000);
   }
   save();
@@ -1179,12 +1190,12 @@ const GROUPS = [
   { name: "Hacim araçları", tools: ["vpfixed", "avwap", "vpanchored"], icon: '<path d="M4 4v16"/><path d="M4 7h9M4 11h14M4 15h7M4 19h4"/>' },
 ];
 const COLORS = ["#5b9cf6", "#f0b90b", "#26a69a", "#ef5350", "#c77dff", "#ff8a65", "#d7dce3"];
-S.drawColor = LS.get("drawColor", COLORS[0]); S.drawWidth = LS.get("drawWidth", 1.5);
+S.drawColor = LS.get("drawColor", COLORS[0]); S.drawWidth = LS.get("drawWidth", 1.5); S.brushW = LS.get("brushW", 3);
 S.magnet = LS.get("magnet", false); S.hideDraw = false;
 
 let tool = "cursor", draft = null, hover = null, selected = null, drag = null, swallow = false;
 const hlines = [];   // alarm çizgileri (grafiğin kendi fiyat çizgisi)
-const key = () => S.market + ":" + S.symbol;
+const key = () => S.symbol;
 function myDraw() {
   const arr = (S.drawings[key()] = S.drawings[key()] || []);
   for (let i = 0; i < arr.length; i++) {   // eski kayıt biçimini çevir
@@ -1233,6 +1244,7 @@ function openToolMenu(gi, btn) {
 function setTool(t) {
   tool = t; draft = null; hover = null; if (t !== "cursor") select(null);
   chart.applyOptions({ handleScroll: t === "cursor", handleScale: t === "cursor" });
+  $("priceChart").style.touchAction = t === "cursor" ? "" : "none";
   markActive(); showHint();
 }
 function showHint() {
@@ -1484,10 +1496,16 @@ function drawOne(d, pts) {
     case "tri": if (Cc) fillPoly(P, c, .12); poly(P, P.length === 3); break;
     case "path": poly(P); if (P.length > 1) arrowHead(P[P.length - 2], P[P.length - 1], 8); break;
     case "brush": case "highlighter": {
-      ctx.save(); ctx.lineCap = ctx.lineJoin = "round"; if (d.type === "highlighter") { ctx.globalAlpha *= .35; ctx.lineWidth = 12; } else ctx.lineWidth = Math.max(2, d.w || 2);
-      ctx.beginPath(); ctx.moveTo(P[0].x, P[0].y);
-      for (let i = 1; i < P.length - 1; i++) { const mx = (P[i].x + P[i + 1].x) / 2, my = (P[i].y + P[i + 1].y) / 2; ctx.quadraticCurveTo(P[i].x, P[i].y, mx, my); }
-      if (P.length > 1) ctx.lineTo(P[P.length - 1].x, P[P.length - 1].y);
+      ctx.save(); ctx.lineCap = ctx.lineJoin = "round"; ctx.strokeStyle = c;
+      if (d.type === "highlighter") { ctx.globalAlpha *= .35; ctx.lineWidth = d.w >= 6 ? d.w : 12; } else ctx.lineWidth = d.w > 2 ? d.w : 3;
+      const Q = P.filter((q, i) => q.x != null && q.y != null && (i === 0 || Math.abs(q.x - P[i - 1].x) + Math.abs(q.y - P[i - 1].y) > 0.01 || i === P.length - 1));
+      ctx.beginPath(); ctx.moveTo(Q[0].x, Q[0].y);
+      if (Q.length === 2 && Q[0].x === Q[1].x && Q[0].y === Q[1].y) ctx.lineTo(Q[0].x + 0.01, Q[0].y);   // nokta
+      else if (Q.length < 3) Q.slice(1).forEach(q => ctx.lineTo(q.x, q.y));
+      else {   // orta noktalardan geçen eğri: taşma/düğüm yapmaz, yumuşak görünür
+        for (let i = 1; i < Q.length - 1; i++) ctx.quadraticCurveTo(Q[i].x, Q[i].y, (Q[i].x + Q[i + 1].x) / 2, (Q[i].y + Q[i + 1].y) / 2);
+        ctx.lineTo(Q[Q.length - 1].x, Q[Q.length - 1].y);
+      }
       ctx.stroke(); ctx.restore();
       if (HIT) for (let i = 0; i < P.length - 1; i++) HIT.seg.push([P[i].x, P[i].y, P[i + 1].x, P[i + 1].y]);
       break;
@@ -1529,7 +1547,8 @@ function renderSelBar() {
   bar.textContent = "";
   const nm = document.createElement("span"); nm.className = "nm"; nm.textContent = TOOLS[selected.type]?.name || ""; bar.appendChild(nm);
   COLORS.forEach(col => { const b = document.createElement("button"); b.className = "sw" + (selected.c === col ? " on" : ""); b.style.background = col; b.title = "Renk"; b.onclick = () => { selected.c = col; S.drawColor = col; LS.set("drawColor", col); save(); renderSelBar(); }; bar.appendChild(b); });
-  [1, 1.5, 2.5, 4].forEach(w => { const b = document.createElement("button"); b.className = "tb lw" + ((selected.w || 1.5) === w ? " on" : ""); b.title = "Kalınlık"; b.innerHTML = `<span style="display:block;width:16px;height:${w}px;background:currentColor"></span>`; b.onclick = () => { selected.w = w; S.drawWidth = w; LS.set("drawWidth", w); save(); renderSelBar(); }; bar.appendChild(b); });
+  const isBrush = selected.type === "brush", WS = isBrush ? [2, 3, 5, 8] : selected.type === "highlighter" ? [8, 12, 18, 26] : [1, 1.5, 2.5, 4];
+  WS.forEach(w => { const b = document.createElement("button"); b.className = "tb lw" + ((selected.w || WS[1]) === w ? " on" : ""); b.title = "Kalınlık"; b.innerHTML = `<span style="display:block;width:16px;height:${Math.min(8, w)}px;border-radius:4px;background:currentColor"></span>`; b.onclick = () => { selected.w = w; if (isBrush) { S.brushW = w; LS.set("brushW", w); } else if (selected.type !== "highlighter") { S.drawWidth = w; LS.set("drawWidth", w); } save(); renderSelBar(); }; bar.appendChild(b); });
   if (["text", "callout"].includes(selected.type)) { const e = document.createElement("button"); e.className = "tb"; e.textContent = "Metni düzenle"; e.onclick = () => askText(selected); bar.appendChild(e); }
   const cp = document.createElement("button"); cp.className = "tb"; cp.textContent = "Kopyala"; cp.onclick = () => { const n = JSON.parse(JSON.stringify(selected)); const st = TF_SEC[S.tf] * 5; n.pts.forEach(q => q.t += st); myDraw().push(n); save(); select(n); }; bar.appendChild(cp);
   const del = document.createElement("button"); del.className = "tb del"; del.textContent = "Sil"; del.onclick = deleteSelected; bar.appendChild(del);
@@ -1561,6 +1580,20 @@ function finish(d) {   // araç seçili kalır: art arda çizilir; sağ tık ya 
   showHint();
 }
 
+/* fırça çizgisini sadeleştir (ekranda 0.35 px'den küçük sapmaları at) ve kayıt boyutunu küçült */
+function brushSimplify(P) {
+  const S2 = P.map(q => ({ x: xOf(q.t), y: yOf(q.p) }));
+  if (P.length < 4 || S2.some(q => q.x == null || q.y == null)) return P.map(rnd);
+  const keep = new Uint8Array(P.length); keep[0] = keep[P.length - 1] = 1; const st = [[0, P.length - 1]];
+  while (st.length) {
+    const [a, b] = st.pop(); let md = 0, mi = -1;
+    for (let i = a + 1; i < b; i++) { const d = segDist(S2[i].x, S2[i].y, [S2[a].x, S2[a].y, S2[b].x, S2[b].y]); if (d > md) { md = d; mi = i; } }
+    if (md > 0.35) { keep[mi] = 1; st.push([a, mi], [mi, b]); }
+  }
+  return P.filter((_, i) => keep[i]).map(rnd);
+}
+const rnd = q => ({ t: Math.round(q.t * 1000) / 1000, p: +q.p.toPrecision(10) });
+
 /* fare / dokunma: araç seçiliyken noktalar, imleçteyken seç-taşı */
 const pane = $("priceChart");
 pane.addEventListener("pointerdown", ev => {
@@ -1572,7 +1605,7 @@ pane.addEventListener("pointerdown", ev => {
     if (tool === "eraser") { eraseAt(x, y); drag = { mode: "erase" }; return; }
     let q = { x, y }; if (ev.shiftKey && draft && draft.pts.length) q = shiftSnap(draft.pts[draft.pts.length - 1], x, y);
     const pt = ev.shiftKey && draft && draft.pts.length ? toPt(q.x, q.y, false) : toPt(x, y, true); if (!pt) return; const T = TOOLS[tool];
-    if (T.n === 0) { draft = { type: tool, pts: [pt], c: S.drawColor, w: S.drawWidth, draft: true }; drag = { mode: "brush" }; return; }
+    if (T.n === 0) { draft = { type: tool, pts: [pt], c: S.drawColor, w: tool === "brush" ? S.brushW : 12, draft: true }; drag = { mode: "brush", s: { x, y }, last: { x, y } }; return; }
     if (!draft) draft = { type: tool, pts: [], c: S.drawColor, w: S.drawWidth, draft: true };
     draft.pts.push(pt);
     if (T.n > 0 && draft.pts.length >= T.n) finish(draft); else showHint();
@@ -1592,10 +1625,15 @@ window.addEventListener("pointermove", ev => {
   const { x, y } = evPoint(ev);
   if (drag && drag.mode === "erase") { eraseAt(x, y); return; }
   if (drag && drag.mode === "brush" && draft) {
-    if (ev.shiftKey) { const q = shiftSnap(draft.pts[0], x, y), pt = toPt(q.x, q.y, false); if (pt) draft.pts = [draft.pts[0], pt]; return; }
-    const lp = draft.pts[draft.pts.length - 1], lx = xOf(lp.t), ly = yOf(lp.p);
-    if (lx != null && Math.hypot(x - lx, y - ly) < 3) return;   // çok sık nokta alma
-    const pt = toPt(x, y, false); if (pt) draft.pts.push(pt); return;
+    if (ev.shiftKey) { const q = shiftSnap(draft.pts[0], x, y), pt = toPt(q.x, q.y, false); if (pt) draft.pts = [draft.pts[0], pt]; drag.straight = true; return; }
+    // fare/kalem olaylarının hepsini al (getCoalescedEvents), titremeyi yumuşat (sabitleyici), 1.5 px'den sık nokta alma
+    const list = ev.getCoalescedEvents ? ev.getCoalescedEvents() : []; const evs = list.length ? list : [ev];
+    for (const e2 of evs) {
+      const q = evPoint(e2), s2 = drag.s; s2.x += (q.x - s2.x) * 0.35; s2.y += (q.y - s2.y) * 0.35;
+      if (Math.hypot(s2.x - drag.last.x, s2.y - drag.last.y) < 1.5) continue;
+      const pt = toPt(s2.x, s2.y, false); if (pt) { draft.pts.push(pt); drag.last = { x: s2.x, y: s2.y }; }
+    }
+    drag.raw = { x, y }; return;
   }
   if (drag && selected && drag.mode === "handle") {
     const other = selected.pts.length > 1 ? selected.pts[drag.i === 0 ? 1 : drag.i - 1] : null;
@@ -1613,7 +1651,12 @@ window.addEventListener("pointermove", ev => {
 window.addEventListener("pointerup", () => {
   if (!drag) return;
   if (drag.mode === "erase") { drag = null; return; }
-  if (drag.mode === "brush" && draft) { const d = draft; drag = null; draft = null; if (d.pts.length > 1) { delete d.draft; myDraw().push(d); save(); } return; }
+  if (drag.mode === "brush" && draft) {
+    const d = draft, dr = drag; drag = null; draft = null;
+    if (!dr.straight && dr.raw) { const pt = toPt(dr.raw.x, dr.raw.y, false); if (pt) d.pts.push(pt); }   // çizgi parmağın/farenin bıraktığı yerde bitsin
+    if (d.pts.length === 1) d.pts.push({ ...d.pts[0] });   // tek dokunuş = nokta
+    d.pts = brushSimplify(d.pts); delete d.draft; myDraw().push(d); save(); return;
+  }
   drag = null; save(); if (tool === "cursor") chart.applyOptions({ handleScroll: true, handleScale: true });
 });
 pane.addEventListener("contextmenu", ev => {   // sağ tık: çizim aracını bırak
@@ -1648,7 +1691,7 @@ $("clearBtn").onclick = () => { S.drawings[key()] = []; select(null); save(); to
 /* alarmlar grafikte gerçek fiyat çizgisi olarak durur */
 function renderHLines() {
   while (hlines.length) candles.removePriceLine(hlines.pop());
-  for (const a of S.alarms) if (a.sym === S.symbol && a.mkt === S.market) hlines.push(candles.createPriceLine({ price: a.price, color: C.accent, lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: "alarm" }));
+  for (const a of S.alarms) if (a.sym === S.symbol) hlines.push(candles.createPriceLine({ price: a.price, color: C.accent, lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: "alarm" }));
   if (selected && !myDraw().includes(selected)) select(null);
 }
 
@@ -1692,7 +1735,7 @@ function frame() {
     hitMap.clear();
     for (const d of myDraw()) { HIT = { seg: [], area: [] }; ctx.globalAlpha = 1; try { drawOne(d, d.pts); } catch (e) {} hitMap.set(d, HIT); }
     HIT = null;
-    if (draft) { ctx.globalAlpha = .75; const pts = draft.pts.concat(hover && TOOLS[draft.type].n !== 0 ? [hover] : []); try { if (pts.length) drawOne(draft, pts); } catch (e) {} ctx.globalAlpha = 1; }
+    if (draft) { ctx.globalAlpha = ["brush", "highlighter"].includes(draft.type) ? 1 : .75; const pts = draft.pts.concat(hover && TOOLS[draft.type].n !== 0 ? [hover] : []); try { if (pts.length) drawOne(draft, pts); } catch (e) {} ctx.globalAlpha = 1; }
     const freeform = selected && ["brush", "highlighter"].includes(selected.type);
     if (freeform) { const xs = selected.pts.map(q => xOf(q.t)), ys = selected.pts.map(q => yOf(q.p)); ctx.save(); ctx.strokeStyle = selected.c; ctx.lineWidth = 1; ctx.setLineDash([4, 3]); ctx.strokeRect(Math.min(...xs) - 6, Math.min(...ys) - 6, Math.max(...xs) - Math.min(...xs) + 12, Math.max(...ys) - Math.min(...ys) + 12); ctx.restore(); }
     else if (selected) selected.pts.forEach(q => { const x = xOf(q.t), y = yOf(q.p); if (x == null || y == null) return; ctx.fillStyle = C.bg; ctx.strokeStyle = selected.c; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(x, y, 5, 0, 7); ctx.fill(); ctx.stroke(); });
