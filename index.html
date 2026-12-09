@@ -1274,13 +1274,24 @@ function logicalToTime(l) {
   if (l <= 0) return bars[0].time + l * step;
   const i = Math.floor(l); return bars[i].time + (l - i) * (bars[i + 1].time - bars[i].time);
 }
-const xOf = t => { const l = timeToLogical(t); return l == null ? null : chart.timeScale().logicalToCoordinate(l); };
+/* kesirli mum sırası -> ekran x'i. Kütüphane kesirli değerde 0 döndürüyor; iki tam sıra arasında doğrusal hesaplıyoruz */
+function lToX(l) {
+  const ts = chart.timeScale(), f = Math.floor(l), a = ts.logicalToCoordinate(f); if (a == null) return null;
+  if (l === f) return a; const b = ts.logicalToCoordinate(f + 1); return b == null ? a : a + (l - f) * (b - a);
+}
+const xOf = t => { const l = timeToLogical(t); return l == null ? null : lToX(l); };
 const yOf = p => candles.priceToCoordinate(p);
 function evPoint(ev) {
   const r = $("priceChart").getBoundingClientRect(); return { x: ev.clientX - r.left, y: ev.clientY - r.top };
 }
+/* ekran x'i -> kesirli mum sırası. Kütüphane bunu tam sayıya yuvarlıyor; fırça o yüzden basamak basamak çıkıyordu */
+function xToLogical(x) {
+  const ts = chart.timeScale(), l0 = ts.coordinateToLogical(x); if (l0 == null) return null;
+  const x0 = ts.logicalToCoordinate(l0), x1 = ts.logicalToCoordinate(l0 + 1);
+  return x0 == null || x1 == null || x1 === x0 ? l0 : l0 + (x - x0) / (x1 - x0);
+}
 function toPt(x, y, snap) {
-  let l = chart.timeScale().coordinateToLogical(x), p = candles.coordinateToPrice(y);
+  let l = xToLogical(x), p = candles.coordinateToPrice(y);
   if (l == null || p == null) return null;
   if (snap && S.magnet && bars.length) {
     const i = Math.max(0, Math.min(bars.length - 1, Math.round(l))), b = bars[i];
@@ -1368,7 +1379,7 @@ function volProfile(i0, i1, rows = 30) {
 function drawProfile(i0, i1, c) {
   const W = plotW(), ts = chart.timeScale();
   if (i0 > i1) [i0, i1] = [i1, i0]; i0 = Math.max(0, i0); i1 = Math.min(bars.length - 1, i1);
-  const x0 = ts.logicalToCoordinate(i0), x1 = ts.logicalToCoordinate(i1); if (x0 == null || x1 == null) return;
+  const x0 = lToX(i0), x1 = lToX(i1); if (x0 == null || x1 == null) return;
   const vp = i1 > i0 ? volProfile(i0, i1) : null;
   fillRect(x0, yOf(Math.max(...bars.slice(i0, i1 + 1).map(b => b.high))), x1, yOf(Math.min(...bars.slice(i0, i1 + 1).map(b => b.low))), c, .04);
   if (!vp) { txt(isDom(S.symbol) ? "USDT.D'de hacim verisi yok" : "Aralık çok kısa", x0, yOf(bars[i0].high), { color: C.muted }); return; }
@@ -1418,7 +1429,7 @@ function drawOne(d, pts) {
       i0 = Math.max(0, i0); i1 = Math.min(bars.length - 1, i1); const n = i1 - i0 + 1; if (n < 2) { L(A.x, A.y, B.x, B.y); break; }
       let sx = 0, sy = 0, sxx = 0, sxy = 0; for (let i = i0; i <= i1; i++) { const x = i - i0, y = bars[i].close; sx += x; sy += y; sxx += x * x; sxy += x * y; }
       const m = (n * sxy - sx * sy) / (n * sxx - sx * sx || 1), b0 = (sy - m * sx) / n; let ss = 0; for (let i = i0; i <= i1; i++) ss += (bars[i].close - (b0 + m * (i - i0))) ** 2; const sd = Math.sqrt(ss / n);
-      const X0 = chart.timeScale().logicalToCoordinate(i0), X1 = chart.timeScale().logicalToCoordinate(i1), p0 = b0, p1 = b0 + m * (n - 1);
+      const X0 = lToX(i0), X1 = lToX(i1), p0 = b0, p1 = b0 + m * (n - 1);
       fillPoly([{ x: X0, y: yOf(p0 + 2 * sd) }, { x: X1, y: yOf(p1 + 2 * sd) }, { x: X1, y: yOf(p1 - 2 * sd) }, { x: X0, y: yOf(p0 - 2 * sd) }], c, .08);
       L(X0, yOf(p0), X1, yOf(p1)); L(X0, yOf(p0 + 2 * sd), X1, yOf(p1 + 2 * sd), [4, 3]); L(X0, yOf(p0 - 2 * sd), X1, yOf(p1 - 2 * sd), [4, 3]); break;
     }
@@ -1443,7 +1454,7 @@ function drawOne(d, pts) {
     }
     case "fibtime": {
       const l0 = timeToLogical(pts[0].t), u = timeToLogical(pts[1].t) - l0;
-      [0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89].forEach(f => { const x = chart.timeScale().logicalToCoordinate(l0 + u * f); if (x == null || x > W) return; L(x, 0, x, H); txt(String(f), x + 3, 4, { base: "top", color: c, hit: false }); });
+      [0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89].forEach(f => { const x = lToX(l0 + u * f); if (x == null || x > W) return; L(x, 0, x, H); txt(String(f), x + 3, 4, { base: "top", color: c, hit: false }); });
       L(A.x, A.y, B.x, B.y, [4, 4]); break;
     }
     case "fibfan": {
@@ -1519,7 +1530,7 @@ function drawOne(d, pts) {
     case "vpanchored": drawProfile(Math.round(timeToLogical(pts[0].t)), bars.length - 1, c); ctx.strokeStyle = c; break;
     case "avwap": {
       const i0 = Math.max(0, Math.round(timeToLogical(pts[0].t))), ts = chart.timeScale(); let pv = 0, vv = 0; const Q = [];
-      for (let i = i0; i < bars.length; i++) { const b = bars[i]; const tp = (b.high + b.low + b.close) / 3; pv += tp * (b.volume || 0); vv += b.volume || 0; if (vv) Q.push({ x: ts.logicalToCoordinate(i), y: yOf(pv / vv) }); }
+      for (let i = i0; i < bars.length; i++) { const b = bars[i]; const tp = (b.high + b.low + b.close) / 3; pv += tp * (b.volume || 0); vv += b.volume || 0; if (vv) Q.push({ x: lToX(i), y: yOf(pv / vv) }); }
       if (!vv) { txt(isDom(S.symbol) ? "USDT.D'de hacim verisi yok" : "Hacim yok", A.x, A.y, { color: C.muted }); break; }
       ctx.lineWidth = d.w || 1.5; poly(Q.filter(q => q.x != null && q.y != null)); dot(A.x, yOf(bars[i0].close), null, c);
       const last = Q[Q.length - 1]; if (last) txt("VWAP " + fmt(pv / vv), Math.min(last.x + 4, plotW() - 90), last.y, { base: "middle", color: "#fff", bg: c, hit: false });
@@ -1616,7 +1627,7 @@ pane.addEventListener("pointerdown", ev => {
   swallow = true; ev.stopPropagation(); ev.preventDefault();
   if (h.d !== selected) select(h.d);
   const st = toPt(x, y, false);
-  drag = { mode: h.handle != null ? "handle" : "move", i: h.handle, start: st, startL: chart.timeScale().coordinateToLogical(x), orig: JSON.parse(JSON.stringify(h.d.pts)) };
+  drag = { mode: h.handle != null ? "handle" : "move", i: h.handle, start: st, startL: xToLogical(x), orig: JSON.parse(JSON.stringify(h.d.pts)) };
   chart.applyOptions({ handleScroll: false, handleScale: false });
 }, true);
 ["mousedown", "touchstart"].forEach(t => pane.addEventListener(t, ev => { if (swallow) ev.stopPropagation(); }, true));
@@ -1641,7 +1652,7 @@ window.addEventListener("pointermove", ev => {
     if (pt) selected.pts[drag.i] = pt; return;
   }
   if (drag && selected && drag.mode === "move") {
-    const l = chart.timeScale().coordinateToLogical(x), p = candles.coordinateToPrice(y); if (l == null || p == null) return;
+    const l = xToLogical(x), p = candles.coordinateToPrice(y); if (l == null || p == null) return;
     const dl = l - drag.startL, dp = p - drag.start.p;
     selected.pts = drag.orig.map(q => ({ t: logicalToTime(timeToLogical(q.t) + dl), p: q.p + dp })); return;
   }
@@ -1711,7 +1722,7 @@ function drawHiLo() {
   for (let i = i0; i <= i1; i++) { if (bars[i].high > bars[hi].high) hi = i; if (bars[i].low < bars[lo].low) lo = i; }
   const ts = chart.timeScale(), W = plotW(), H = plotH();
   const mark = (i, price, top) => {
-    const x = ts.logicalToCoordinate(i), y = yOf(price); if (x == null || y == null) return;
+    const x = lToX(i), y = yOf(price); if (x == null || y == null) return;
     const label = (top ? "Yüksek " : "Düşük ") + (isDom(S.symbol) ? "%" + fmt(price, 3) : fmt(price));
     ctx.font = "11px IBM Plex Mono, monospace"; const tw = ctx.measureText(label).width;
     const right = x + 34 + tw < W, ex = right ? x + 28 : x - 28, ty = top ? Math.max(9, y - 2) : Math.min(H - 9, y + 2);
